@@ -7,6 +7,7 @@ from .models import User, Post  # Import your custom User model
 from django.contrib.auth import authenticate
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
+from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 @csrf_exempt
 def signup(request):
     if request.method == 'POST':
@@ -34,17 +35,47 @@ def login_view(request):
             return JsonResponse({'error': 'Invalid credentials'}, status=401)
 
         payload = {
+            'username': user.username,
             'user_id': user.id,
             'exp': datetime.datetime.utcnow() + datetime.timedelta(seconds=settings.JWT_EXP_DELTA_SECONDS)
         }
 
         token = jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
         return JsonResponse({'token': token})
+    else:
+        # Handle other HTTP methods (OPTIONS, GET, etc.)
+        return JsonResponse({'error': 'Method not allowed'}, status=405)
 @csrf_exempt 
 def list_blogs(request):
     blogs = Post.objects.all().order_by('-created_at')
-    data = [blog.to_dict() for blog in blogs]
-    return JsonResponse(data, safe=False)
+
+    try:
+        page_number = int(request.GET.get('page', 1))
+    except ValueError:
+        page_number = 1
+
+    try:
+        page_size = int(request.GET.get('page_size', 10))
+    except ValueError:
+        page_size = 10
+
+    paginator = Paginator(blogs, page_size)
+
+    try:
+        page_obj = paginator.page(page_number)
+    except PageNotAnInteger:
+        page_obj = paginator.page(1)
+    except EmptyPage:
+        page_obj = paginator.page(paginator.num_pages)
+
+    data = [blog.to_dict() for blog in page_obj]
+
+    return JsonResponse({
+        'results': data,
+        'page': page_obj.number,
+        'pages': paginator.num_pages,
+        'count': paginator.count
+    })
 @csrf_exempt 
 def get_blog_by_id(request, blog_id):
     try:
@@ -90,7 +121,13 @@ def create_blog(request):
             content = body.get("content")
             if not title or not content:
                 return HttpResponseBadRequest("Missing title or content.")
-            blog = Post.objects.create(title=title, content=content)
+            
+            # Get the user from the JWT token (request.user is set by jwt_required decorator)
+            blog = Post.objects.create(
+                title=title, 
+                content=content,
+                author=request.user  # Add the author from the authenticated user
+            )
             return JsonResponse(blog.to_dict(), status=201)
         except json.JSONDecodeError:
             return HttpResponseBadRequest("Invalid JSON")
